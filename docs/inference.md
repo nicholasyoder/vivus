@@ -126,8 +126,11 @@ follow-up's content, or say a canned line ("I've put that in the sidebar").
   spoken as "couldn't reach the language model".
 - `escalate` ends the router's call; see [Escalation](#escalation).
 - `max_tokens = 1000` (Groq free tier limit). Earlier exchanges come from
-  [Conversation memory](#conversation-memory); other context (time, locale)
-  is its own roadmap item.
+  [Conversation memory](#conversation-memory); per-request context (local
+  time/date/timezone, locale, active window and open windows, non-blocking
+  clipboard type summary) comes from `crates/daemon/src/context.rs` and is
+  also passed (without the open-windows list) to escalated `answer` and `agent`
+  roles.
 
 ### Live run (2026-11-24, Groq `openai/gpt-oss-20b`, Kokoro)
 

@@ -1,6 +1,7 @@
 mod apps;
 mod choices;
 mod clipboard;
+mod context;
 mod conversation;
 mod engine;
 mod keyring;

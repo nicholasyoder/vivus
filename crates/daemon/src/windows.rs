@@ -28,16 +28,24 @@ pub fn open(backend: &dyn WindowBackend) -> Vec<Window> {
 }
 
 /// The app's display name, else the app ID's last component.
-fn app_name(w: &Window, apps: &Apps) -> String {
+pub(crate) fn app_name(w: &Window, apps: &Apps) -> String {
     match apps.for_app_id(&w.app_id) {
         Some(app) => app.name.clone(),
         None => w.app_id.rsplit('.').next().unwrap_or("").to_owned(),
     }
 }
 
+/// Truncated single-line title so window titles can't inject prompt lines.
+pub(crate) fn clean_title(title: &str) -> String {
+    title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(MAX_TITLE)
+        .collect()
+}
+
 fn label(w: &Window, apps: &Apps) -> String {
-    let title: String = w.title.chars().take(MAX_TITLE).collect();
-    format!("{}: \"{title}\"", app_name(w, apps))
+    format!("{}: \"{}\"", app_name(w, apps), clean_title(&w.title))
 }
 
 /// Lines for the router's system prompt; `None` with no windows.

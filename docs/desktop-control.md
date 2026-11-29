@@ -117,11 +117,13 @@ lists the windows and watches focus for 5 s, and
 
 ## Clipboard
 
-The router has `get_clipboard()` and `set_clipboard(text)`. There's no
-clipboard in the system prompt: the model reads it only when asked about what
-the user copied, so a copied password or private text never goes out with an
-unrelated request. Whether a short summary should go into every request is up
-to the 1e context-providers item.
+The router has `get_clipboard()` and `set_clipboard(text)`. Per-request context
+only includes the clipboard's type (`empty`, `contains text`, `secret`, or a
+MIME type like `image/png`) via `ClipboardBackend::summary()`, which inspects
+the current offer's announced MIME types in memory without reading any data.
+Actual clipboard text is fetched only when the model calls `get_clipboard`, so
+copied passwords or private text never go out with an unrelated request and no
+request stalls waiting on a slow clipboard owner.
 
 **Backend** (`crates/wayland/src/clipboard.rs`). This sits behind
 `vivus_core::ClipboardBackend`. A `wlr-data-control` connection stays open on

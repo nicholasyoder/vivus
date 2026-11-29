@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::pipe::{PipeFlags, pipe_with};
-use vivus_core::{ClipboardBackend, ClipboardContent, ClipboardError};
+use vivus_core::{ClipboardBackend, ClipboardContent, ClipboardError, ClipboardSummary};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::{self, WlSeat};
@@ -98,6 +98,31 @@ impl Clipboard {
 }
 
 impl ClipboardBackend for Clipboard {
+    fn summary(&self) -> Option<ClipboardSummary> {
+        let offer = {
+            let inner = self.inner.lock().unwrap();
+            if inner.finished {
+                return None;
+            }
+            if let Some((_, text)) = &inner.owned {
+                return Some(if text.trim().is_empty() {
+                    ClipboardSummary::Empty
+                } else {
+                    ClipboardSummary::Text
+                });
+            }
+            match &inner.selection {
+                Some(o) => o.clone(),
+                None => return Some(ClipboardSummary::Empty),
+            }
+        };
+        let types = offer
+            .data::<Types>()
+            .map(|t| t.lock().unwrap().clone())
+            .unwrap_or_default();
+        Some(classify(&types))
+    }
+
     fn read(&self) -> Result<ClipboardContent, ClipboardError> {
         let offer = {
             let inner = self.inner.lock().unwrap();
@@ -118,16 +143,16 @@ impl ClipboardBackend for Clipboard {
             .data::<Types>()
             .map(|t| t.lock().unwrap().clone())
             .unwrap_or_default();
-        if types.iter().any(|t| t == PASSWORD_HINT) {
-            return Ok(ClipboardContent::Secret);
+        match classify(&types) {
+            ClipboardSummary::Empty => return Ok(ClipboardContent::Empty),
+            ClipboardSummary::Secret => return Ok(ClipboardContent::Secret),
+            ClipboardSummary::Other(types) => return Ok(ClipboardContent::Other(types)),
+            ClipboardSummary::Text => {}
         }
-        let Some(mime) = TEXT_TYPES.iter().find(|m| types.iter().any(|t| t == *m)) else {
-            return Ok(if types.is_empty() {
-                ClipboardContent::Empty
-            } else {
-                ClipboardContent::Other(types)
-            });
-        };
+        let mime = TEXT_TYPES
+            .iter()
+            .find(|m| types.iter().any(|t| t == *m))
+            .expect("classify returned Text");
         let backend = |e: std::io::Error| ClipboardError::Backend(e.to_string());
         let (r, w) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| backend(e.into()))?;
         offer.receive((*mime).into(), w.as_fd());
@@ -154,6 +179,21 @@ impl ClipboardBackend for Clipboard {
         self.conn
             .flush()
             .map_err(|e| ClipboardError::Backend(e.to_string()))
+    }
+}
+
+/// Classifies an offer from its announced MIME types without reading it.
+fn classify(types: &[String]) -> ClipboardSummary {
+    if types.iter().any(|t| t == PASSWORD_HINT) {
+        return ClipboardSummary::Secret;
+    }
+    if TEXT_TYPES.iter().any(|m| types.iter().any(|t| t == *m)) {
+        return ClipboardSummary::Text;
+    }
+    if types.is_empty() {
+        ClipboardSummary::Empty
+    } else {
+        ClipboardSummary::Other(types.to_vec())
     }
 }
 
@@ -313,6 +353,24 @@ impl Dispatch<WlSeat, ()> for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_offers_without_reading() {
+        let s = |v: &[&str]| v.iter().map(|s| (*s).into()).collect::<Vec<String>>();
+        assert_eq!(classify(&[]), ClipboardSummary::Empty);
+        assert_eq!(
+            classify(&s(&["text/plain;charset=utf-8", PASSWORD_HINT])),
+            ClipboardSummary::Secret
+        );
+        assert_eq!(
+            classify(&s(&["text/html", "UTF8_STRING"])),
+            ClipboardSummary::Text
+        );
+        assert_eq!(
+            classify(&s(&["image/png", "image/jpeg"])),
+            ClipboardSummary::Other(s(&["image/png", "image/jpeg"]))
+        );
+    }
 
     #[test]
     fn read_pipe_stops_at_eof_and_times_out() {

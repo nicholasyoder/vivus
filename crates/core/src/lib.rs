@@ -8,7 +8,7 @@ pub mod settings;
 pub mod state;
 pub mod windows;
 
-pub use clipboard::{ClipboardBackend, ClipboardContent, ClipboardError};
+pub use clipboard::{ClipboardBackend, ClipboardContent, ClipboardError, ClipboardSummary};
 pub use config::Config;
 pub use documents::{Document, DocumentStore};
 pub use state::AssistantState;

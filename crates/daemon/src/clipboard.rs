@@ -35,7 +35,12 @@ pub fn get(backend: &dyn ClipboardBackend) -> String {
             .into(),
         Ok(ClipboardContent::Other(types)) => format!(
             "The clipboard holds something that isn't text ({}). Vivus can't read that yet.",
-            types.first().map(String::as_str).unwrap_or("unknown type")
+            types
+                .iter()
+                .find(|t| t.contains('/'))
+                .or_else(|| types.first())
+                .map(String::as_str)
+                .unwrap_or("unknown type")
         ),
         Err(e) => format!("Couldn't read the clipboard: {e}."),
     }

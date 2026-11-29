@@ -24,6 +24,7 @@ serde.workspace = true
 serde_json.workspace = true
 notify = "8.2.1"
 oo7 = { version = "0.5", default-features = false, features = ["tokio", "native_crypto"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "net"] }

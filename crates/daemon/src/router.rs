@@ -18,6 +18,7 @@ use vivus_inference::{
 };
 
 use crate::clipboard::{self, SharedClipboard};
+use crate::context::RequestContext;
 use crate::conversation::{self, Exchange};
 use crate::engine::Shared;
 use crate::windows::{self, SharedWindows};
@@ -34,6 +35,8 @@ spoken aloud by a speech synthesizer, and a sidebar next to it can show document
 Rules for the spoken reply:
 - One or two short, natural sentences. No markdown, lists, emoji, URLs or code.
 - Short factual answers are spoken only; don't call a tool for them.
+- Use the current context below (time, date, locale, active window, clipboard) to \
+answer directly whenever it already has what's needed.
 - Anything with lists, steps, code, links, tables, or more than about two sentences: \
 call `show` with the full detail as markdown, AND say a one-sentence spoken summary \
 before calling it. Never call `show` without saying something first.
@@ -229,10 +232,9 @@ impl Router {
             clipboard: self.clipboard.as_deref(),
             acted: false,
         };
+        let ctx = RequestContext::gather(self.windows.as_deref(), self.clipboard.as_deref());
         let mut system = SYSTEM.to_owned();
-        if let Some(windows) = &self.windows
-            && let Some(ctx) = windows::context(&windows::open(&**windows), &Apps::load())
-        {
+        if let Some(ctx) = ctx.for_router() {
             system.push_str("\n\n");
             system.push_str(&ctx);
         }
@@ -256,8 +258,15 @@ impl Router {
             .await
         {
             Ok(Some(esc)) => {
-                self.escalate(text, history, docs.as_deref(), esc, &mut turn)
-                    .await
+                self.escalate(
+                    text,
+                    history,
+                    ctx.for_escalated().as_deref(),
+                    docs.as_deref(),
+                    esc,
+                    &mut turn,
+                )
+                .await
             }
             Ok(None) => Ok(()),
             Err(e) => Err(e),
@@ -361,6 +370,7 @@ impl Router {
         &self,
         text: &str,
         history: &[Exchange],
+        ctx: Option<&str>,
         docs: Option<&str>,
         esc: EscalateArgs,
         turn: &mut Turn<'_>,
@@ -390,6 +400,10 @@ impl Router {
         match backend {
             Backend::Chat { client, model } => {
                 let mut system = ESCALATED_SYSTEM.to_owned();
+                if let Some(ctx) = ctx {
+                    system.push_str("\n\n");
+                    system.push_str(ctx);
+                }
                 if let Some(docs) = docs {
                     system.push_str("\n\n");
                     system.push_str(docs);
@@ -402,6 +416,11 @@ impl Router {
                     .await?;
             }
             Backend::ClaudeCode { cc, model } => {
+                let mut system = CLAUDE_SYSTEM.to_owned();
+                if let Some(ctx) = ctx {
+                    system.push_str("\n\n");
+                    system.push_str(ctx);
+                }
                 let mut context = String::new();
                 if !history.is_empty() {
                     context = format!(
@@ -415,7 +434,7 @@ impl Router {
                 }
                 let req = ClaudeRequest {
                     prompt: format!("{context}{prompt}"),
-                    system: Some(CLAUDE_SYSTEM.into()),
+                    system: Some(system),
                     model: model.clone(),
                     permission_prompts: true,
                 };
@@ -969,6 +988,14 @@ mod tests {
     struct Clip(Mutex<String>);
 
     impl ClipboardBackend for Clip {
+        fn summary(&self) -> Option<vivus_core::ClipboardSummary> {
+            let text = self.0.lock().unwrap();
+            Some(if text.trim().is_empty() {
+                vivus_core::ClipboardSummary::Empty
+            } else {
+                vivus_core::ClipboardSummary::Text
+            })
+        }
         fn read(&self) -> Result<vivus_core::ClipboardContent, vivus_core::ClipboardError> {
             Ok(vivus_core::ClipboardContent::Text(
                 self.0.lock().unwrap().clone(),
@@ -978,6 +1005,76 @@ mod tests {
             *self.0.lock().unwrap() = text.into();
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn context_reaches_router_and_escalated_without_reading_clipboard() {
+        use std::sync::atomic::AtomicBool;
+
+        struct UnreadClip(AtomicBool);
+        impl ClipboardBackend for UnreadClip {
+            fn summary(&self) -> Option<vivus_core::ClipboardSummary> {
+                Some(vivus_core::ClipboardSummary::Text)
+            }
+            fn read(&self) -> Result<vivus_core::ClipboardContent, vivus_core::ClipboardError> {
+                self.0.store(true, Ordering::SeqCst);
+                Ok(vivus_core::ClipboardContent::Text(
+                    "super-secret-key".into(),
+                ))
+            }
+            fn write(&self, _: &str) -> Result<(), vivus_core::ClipboardError> {
+                Ok(())
+            }
+        }
+
+        let (mut router, requests) = serve(vec![
+            vec![call("escalate", json!({"role":"answer","task":"explain"}))],
+            vec![text("Here it is.")],
+        ])
+        .await;
+        let clip = Arc::new(UnreadClip(AtomicBool::new(false)));
+        router.windows = Some(Arc::new(OneWindow(Mutex::new(Vec::new()))));
+        router.clipboard = Some(clip.clone());
+        router.answer = Some(Backend::Chat {
+            client: router.client.clone(),
+            model: "big".into(),
+        });
+        let shared = Mutex::new(Shared::default());
+        respond(&router, &shared).await;
+
+        assert!(
+            !clip.0.load(Ordering::SeqCst),
+            "context must not read clipboard contents"
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+
+        let first: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
+        let router_sys = first["messages"][0]["content"].as_str().unwrap();
+        assert!(router_sys.contains("- Time: "), "{router_sys}");
+        assert!(
+            router_sys.contains("- Active window: thunderbird: \"Inbox\""),
+            "{router_sys}"
+        );
+        assert!(
+            router_sys.contains("- Clipboard: contains text"),
+            "{router_sys}"
+        );
+        assert!(!router_sys.contains("super-secret-key"), "{router_sys}");
+        assert!(router_sys.contains("Open windows"), "{router_sys}");
+
+        let second: serde_json::Value = serde_json::from_str(&requests[1]).unwrap();
+        let answer_sys = second["messages"][0]["content"].as_str().unwrap();
+        assert!(answer_sys.contains("- Time: "), "{answer_sys}");
+        assert!(
+            answer_sys.contains("- Active window: thunderbird: \"Inbox\""),
+            "{answer_sys}"
+        );
+        assert!(
+            answer_sys.contains("- Clipboard: contains text"),
+            "{answer_sys}"
+        );
+        assert!(!answer_sys.contains("Open windows"), "{answer_sys}");
     }
 
     #[tokio::test]
@@ -1110,21 +1207,35 @@ mod tests {
         )]])
         .await;
         let path = std::env::temp_dir().join(format!("vivus-router-claude-{}", std::process::id()));
+        let args_log =
+            std::env::temp_dir().join(format!("vivus-router-claude-args-{}", std::process::id()));
         let result = json!({"type":"result","subtype":"success","is_error":false,
             "result":"X is a thing.\n\n## About X\n- [source](https://x.example)"});
         std::fs::write(
             &path,
-            format!("#!/bin/sh\ncat >/dev/null\necho '{result}'\n"),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\ncat >/dev/null\necho '{result}'\n",
+                args_log.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        router.windows = Some(Arc::new(OneWindow(Mutex::new(Vec::new()))));
         router.agent = Some(Backend::ClaudeCode {
             cc: ClaudeCode::new(path.to_str().unwrap(), vec![]),
             model: None,
         });
         let shared = Mutex::new(Shared::default());
         let events = respond(&router, &shared).await;
+        let args_text = std::fs::read_to_string(&args_log).unwrap_or_default();
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&args_log);
+
+        assert!(args_text.contains("- Time: "), "{args_text}");
+        assert!(
+            args_text.contains("- Active window: thunderbird: \"Inbox\""),
+            "{args_text}"
+        );
 
         assert_eq!(spoken(&events), "On it. X is a thing.");
         // The filler is flushed to TTS before the agent runs.
