@@ -29,6 +29,14 @@ pub enum ConfigError {
     ReservedProviderName(String),
     #[error("provider `{provider}`: base_url `{url}` must start with http:// or https://")]
     BadBaseUrl { provider: String, url: String },
+    #[error(
+        "unknown web search provider `{0}` (expected one of: brave, tavily, searxng, nano-gpt)"
+    )]
+    UnknownWebProvider(String),
+    #[error("[web] base_url `{0}` must start with http:// or https://")]
+    BadWebBaseUrl(String),
+    #[error("[web] max_results must be between 1 and 20 (got {0})")]
+    BadWebMaxResults(usize),
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -48,6 +56,8 @@ pub struct Config {
     pub audio: Audio,
     #[serde(default)]
     pub conversation: Conversation,
+    #[serde(default)]
+    pub web: Web,
     #[serde(default)]
     pub shortcuts: Shortcuts,
     #[serde(default)]
@@ -140,6 +150,39 @@ impl Default for Conversation {
         Self {
             max_turns: 10,
             forget_after_minutes: 10.0,
+        }
+    }
+}
+
+/// Supported `[web] provider` values.
+pub const WEB_PROVIDERS: &[&str] = &["brave", "tavily", "searxng", "nano-gpt"];
+
+/// Web search (`web_search`) and page fetching (`fetch_url`).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Web {
+    /// Search provider: `"brave"`, `"tavily"`, `"searxng"`, or `"nano-gpt"`.
+    /// Unset disables `web_search`.
+    pub provider: Option<String>,
+    /// Endpoint override; required for `"searxng"` (e.g. `"http://localhost:8080"`).
+    pub base_url: Option<String>,
+    /// Environment / `.env` variable for the search API key. Defaults to
+    /// `BRAVE_API_KEY`, `TAVILY_API_KEY`, or (for `nano-gpt`) `[providers.nano-gpt]`'s key.
+    pub api_key_env: Option<String>,
+    /// Default number of results returned per `web_search` call (1..=20).
+    pub max_results: usize,
+    /// Allow `fetch_url` to retrieve public http(s) pages.
+    pub fetch_enabled: bool,
+}
+
+impl Default for Web {
+    fn default() -> Self {
+        Self {
+            provider: None,
+            base_url: None,
+            api_key_env: None,
+            max_results: 5,
+            fetch_enabled: true,
         }
     }
 }
@@ -407,6 +450,19 @@ impl Config {
                 });
             }
         }
+        if let Some(p) = &self.web.provider
+            && !WEB_PROVIDERS.contains(&p.as_str())
+        {
+            return Err(ConfigError::UnknownWebProvider(p.clone()));
+        }
+        if let Some(url) = &self.web.base_url
+            && !(url.starts_with("https://") || url.starts_with("http://"))
+        {
+            return Err(ConfigError::BadWebBaseUrl(url.clone()));
+        }
+        if !(1..=20).contains(&self.web.max_results) {
+            return Err(ConfigError::BadWebMaxResults(self.web.max_results));
+        }
         Ok(())
     }
 }
@@ -463,6 +519,36 @@ mod tests {
         assert!(matches!(
             config.validate(),
             Err(ConfigError::UnknownProvider { .. })
+        ));
+    }
+
+    #[test]
+    fn web_config_checks() {
+        let parse = |t: &str| Config::parse(t, Path::new("c"));
+        let c = parse("[web]\nprovider = \"brave\"\nmax_results = 8\n").unwrap();
+        assert_eq!(c.web.provider.as_deref(), Some("brave"));
+        assert_eq!(c.web.max_results, 8);
+        assert!(c.web.fetch_enabled);
+
+        parse("[web]\nprovider = \"searxng\"\nbase_url = \"http://localhost:8080\"\n").unwrap();
+        parse("[web]\nprovider = \"tavily\"\n").unwrap();
+        parse("[web]\nprovider = \"nano-gpt\"\n").unwrap();
+
+        assert!(matches!(
+            parse("[web]\nprovider = \"bing\"\n"),
+            Err(ConfigError::UnknownWebProvider(_))
+        ));
+        assert!(matches!(
+            parse("[web]\nbase_url = \"ftp://example.com\"\n"),
+            Err(ConfigError::BadWebBaseUrl(_))
+        ));
+        assert!(matches!(
+            parse("[web]\nmax_results = 0\n"),
+            Err(ConfigError::BadWebMaxResults(0))
+        ));
+        assert!(matches!(
+            parse("[web]\nmax_results = 21\n"),
+            Err(ConfigError::BadWebMaxResults(21))
         ));
     }
 }

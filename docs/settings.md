@@ -63,8 +63,8 @@ accepted or refused the edit. `vivusctl settings get|set|reset` wraps these.
   editors save by renaming. Events are settled for 150 ms, then the file is
   re-read. Text equal to our own last write is ignored. Invalid text is logged
   and the last good config kept.
-- Applied live: `roles.*` and `providers.*` (the router is rebuilt on the next
-  turn), `debug.*`, the mic settings `audio.input`, `audio.echo_cancel`,
+- Applied live: `roles.*`, `providers.*`, `claude_code.*` and `web.*` (the
+  router is rebuilt on the next turn), `debug.*`, the mic settings `audio.input`, `audio.echo_cancel`,
   `audio.keep_mic_open` (see [Audio devices](#audio-devices)), and
   `audio.output`, `audio.end_of_turn_silence` (the VAD is recreated, dropping
   an utterance in progress), `audio.speech_volume`, `audio.duck_volume`, and

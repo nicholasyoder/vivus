@@ -69,26 +69,71 @@ pub fn key_var(name: &str, provider: &Provider) -> Option<String> {
     }))
 }
 
+/// Looks up an API key by keyring item name and environment / `.env` variable.
+/// The `.env` file is read on each call, so hand edits apply without a restart.
+pub fn lookup(keyring_name: &str, env_var: &str) -> (Option<String>, KeySource) {
+    if let Some(k) = std::env::var(env_var).ok().filter(|v| !v.is_empty()) {
+        return (Some(k), KeySource::Environment);
+    }
+    if let Some(k) = KEYRING.read().unwrap().get(keyring_name) {
+        return (Some(k.clone()), KeySource::Keyring);
+    }
+    let from_file = Config::env_file_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| parse_env(&text).remove(env_var))
+        .filter(|v| !v.is_empty());
+    match from_file {
+        Some(k) => (Some(k), KeySource::File),
+        None => (None, KeySource::Missing),
+    }
+}
+
 /// A provider's key and where it came from. The `.env` file is read on each
 /// call, so hand edits apply without a restart.
 pub fn api_key(name: &str, provider: &Provider) -> (Option<String>, KeySource) {
     let Some(var) = key_var(name, provider) else {
         return (None, KeySource::Missing);
     };
-    if let Some(k) = std::env::var(&var).ok().filter(|v| !v.is_empty()) {
-        return (Some(k), KeySource::Environment);
+    lookup(name, &var)
+}
+
+/// Keyring item name and env/dotenv variable for `[web]`'s configured search
+/// provider. `None` when search is unset or keyless (SearXNG without `api_key_env`).
+/// For `nano-gpt`, reuses `[providers.nano-gpt]`'s key when no `web.api_key_env` is set.
+pub fn web_key_spec(config: &Config) -> Option<(String, String)> {
+    let provider = config.web.provider.as_deref()?;
+    let env_override = config.web.api_key_env.clone();
+    match provider {
+        "brave" => Some((
+            "web:brave".into(),
+            env_override.unwrap_or_else(|| "BRAVE_API_KEY".into()),
+        )),
+        "tavily" => Some((
+            "web:tavily".into(),
+            env_override.unwrap_or_else(|| "TAVILY_API_KEY".into()),
+        )),
+        "searxng" => env_override.map(|var| ("web:searxng".into(), var)),
+        "nano-gpt" => {
+            if let Some(var) = env_override {
+                return Some(("web:nano-gpt".into(), var));
+            }
+            if let Some(p) = config.provider("nano-gpt")
+                && let Some(var) = key_var("nano-gpt", &p)
+            {
+                return Some(("nano-gpt".into(), var));
+            }
+            Some(("web:nano-gpt".into(), "NANOGPT_API_KEY".into()))
+        }
+        _ => None,
     }
-    if let Some(k) = KEYRING.read().unwrap().get(name) {
-        return (Some(k.clone()), KeySource::Keyring);
-    }
-    let from_file = Config::env_file_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|text| parse_env(&text).remove(&var))
-        .filter(|v| !v.is_empty());
-    match from_file {
-        Some(k) => (Some(k), KeySource::File),
-        None => (None, KeySource::Missing),
-    }
+}
+
+/// The configured `[web]` search provider's API key and where it came from.
+pub fn web_api_key(config: &Config) -> (Option<String>, KeySource) {
+    let Some((keyring_name, var)) = web_key_spec(config) else {
+        return (None, KeySource::Missing);
+    };
+    lookup(&keyring_name, &var)
 }
 
 /// Sets (`Some`) or removes `var` in the `.env` file at `path`, keeping its
@@ -223,5 +268,44 @@ mod tests {
             api_key_env: Some("NANOGPT_API_KEY".into()),
         };
         assert_eq!(key_var("nano-gpt", &p).unwrap(), "NANOGPT_API_KEY");
+    }
+
+    #[test]
+    fn web_key_specs() {
+        let parse = |t: &str| Config::parse(t, Path::new("c")).unwrap();
+        assert_eq!(web_key_spec(&parse("")), None);
+        assert_eq!(
+            web_key_spec(&parse("[web]\nprovider = \"brave\"\n")),
+            Some(("web:brave".into(), "BRAVE_API_KEY".into()))
+        );
+        assert_eq!(
+            web_key_spec(&parse(
+                "[web]\nprovider = \"tavily\"\napi_key_env = \"MY_TAVILY\"\n"
+            )),
+            Some(("web:tavily".into(), "MY_TAVILY".into()))
+        );
+        assert_eq!(
+            web_key_spec(&parse(
+                "[web]\nprovider = \"searxng\"\nbase_url = \"http://localhost:8080\"\n"
+            )),
+            None
+        );
+        assert_eq!(
+            web_key_spec(&parse(
+                "[web]\nprovider = \"searxng\"\napi_key_env = \"SEARX_TOKEN\"\n"
+            )),
+            Some(("web:searxng".into(), "SEARX_TOKEN".into()))
+        );
+        // nano-gpt reuses [providers.nano-gpt] when configured.
+        assert_eq!(
+            web_key_spec(&parse(
+                "[providers.nano-gpt]\nbase_url = \"https://nano-gpt.com/api/v1\"\napi_key_env = \"NANOGPT_API_KEY\"\n[web]\nprovider = \"nano-gpt\"\n"
+            )),
+            Some(("nano-gpt".into(), "NANOGPT_API_KEY".into()))
+        );
+        assert_eq!(
+            web_key_spec(&parse("[web]\nprovider = \"nano-gpt\"\n")),
+            Some(("web:nano-gpt".into(), "NANOGPT_API_KEY".into()))
+        );
     }
 }

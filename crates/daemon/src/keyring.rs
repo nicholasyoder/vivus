@@ -82,6 +82,16 @@ pub async fn store(
     key: Option<&str>,
 ) -> anyhow::Result<KeySource> {
     let var = keys::key_var(name, provider).context("this provider takes no API key")?;
+    store_var(name, &var, key).await
+}
+
+/// Stores (`Some`) or removes a key under `keyring_name` / `var` (used by LLM
+/// providers and `[web]` search providers alike).
+pub async fn store_var(
+    keyring_name: &str,
+    var: &str,
+    key: Option<&str>,
+) -> anyhow::Result<KeySource> {
     let env_file = vivus_core::Config::env_file_path().context("HOME is unset")?;
     let collection = collection().await;
     if let Err(e) = &collection {
@@ -89,32 +99,32 @@ pub async fn store(
     }
     let source = match (collection, key) {
         (Ok(c), Some(k)) => {
-            let label = format!("Vivus API key: {name}");
-            c.create_item(&label, &attributes(Some(name)), k, true, None)
+            let label = format!("Vivus API key: {keyring_name}");
+            c.create_item(&label, &attributes(Some(keyring_name)), k, true, None)
                 .await
                 .context("saving to the keyring")?;
-            keys::write_env_var(&env_file, &var, None)?;
+            keys::write_env_var(&env_file, var, None)?;
             KeySource::Keyring
         }
         (Err(_), Some(k)) => {
-            keys::write_env_var(&env_file, &var, Some(k))
+            keys::write_env_var(&env_file, var, Some(k))
                 .with_context(|| format!("writing {}", env_file.display()))?;
             KeySource::File
         }
         (c, None) => {
             if let Ok(c) = c {
-                for item in c.search_items(&attributes(Some(name))).await? {
+                for item in c.search_items(&attributes(Some(keyring_name))).await? {
                     item.delete(None)
                         .await
                         .context("removing from the keyring")?;
                 }
             }
-            keys::write_env_var(&env_file, &var, None)?;
+            keys::write_env_var(&env_file, var, None)?;
             KeySource::Missing
         }
     };
     keys::set_keyring_key(
-        name,
+        keyring_name,
         (source == KeySource::Keyring).then(|| key.unwrap().to_owned()),
     );
     Ok(source)

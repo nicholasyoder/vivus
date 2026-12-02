@@ -94,6 +94,18 @@ record_utterances = false
 max_turns = 10
 forget_after_minutes = 10
 
+# Web search (`web_search`) and page fetching (`fetch_url`).
+# Providers: "brave" (BRAVE_API_KEY), "tavily" (TAVILY_API_KEY), "searxng"
+# (self-hosted, needs base_url with JSON format enabled), or "nano-gpt"
+# (reuses [providers.nano-gpt]'s key when configured, else NANOGPT_API_KEY).
+# Store keys with `vivusctl settings key web --set`, or set the env variable.
+[web]
+# provider = "brave"
+# base_url = "http://localhost:8080"   # required for searxng; optional override otherwise
+# api_key_env = "BRAVE_API_KEY"
+max_results = 5
+fetch_enabled = true
+
 # Global shortcuts, requested from the desktop's GlobalShortcuts portal at
 # startup (shortcuts-spec format). "" leaves one unbound. On desktops whose
 # portal asks you to confirm or pick keys, these are only suggestions. Without

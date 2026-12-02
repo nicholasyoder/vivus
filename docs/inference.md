@@ -159,8 +159,8 @@ now a canned filler instead ([Escalation](#escalation)).
   logged and treated as unset, so the router still works.
 - The escalated role gets `The user said: "…"\nTask: …`.
 - **OpenAI-compatible** `answer`/`agent`: the same speech-plus-`show` loop as the
-  router, with a prompt that skips the filler and admits it has no web access
-  yet, only `show` as a tool, and no `max_tokens`.
+  router, with a prompt that skips the filler, `show` plus `web_search`/`fetch_url`
+  when configured ([Web access](#web-access)), up to six rounds, and no `max_tokens`.
 - **Claude Code** (`crates/inference/src/claude_code.rs`): `claude -p
   --output-format stream-json --verbose [--model M] --append-system-prompt …`
   --add-dir $HOME` plus the provider's `args`, prompt on stdin, run in the
@@ -287,6 +287,20 @@ the language model"; the history budget was halved to 4000 characters after it.
 
 ## Web access
 
-`web_search` and `fetch_url` tools with configurable providers (e.g. Brave,
-Tavily, SearXNG, or a provider's built-in search). Results go into the sidebar
-with sources.
+`web_search` and `fetch_url` (`crates/daemon/src/web.rs`) give OpenAI-compatible
+`answer`/`agent` roles live web access, configured under `[web]` in
+`config.toml` (and applied live on reload). In a router-only setup (when
+`[roles.answer]` is unset), the router gets the web tools directly and speaks a
+short filler before its first network call; when `answer` is configured, the
+router stays lean and escalates web questions to `answer` with an immediate
+filler. (Claude Code already has its own web tools.)
+
+- **Search providers (`[web] provider`):**
+  - `brave`: `GET https://api.search.brave.com/res/v1/web/search` (`X-Subscription-Token`; default key `BRAVE_API_KEY`).
+  - `tavily`: `POST https://api.tavily.com/search` (`Authorization: Bearer`; default key `TAVILY_API_KEY`).
+  - `searxng`: `GET <base_url>/search?format=json` (`base_url` required; keyless unless `api_key_env` is set).
+  - `nano-gpt`: `POST https://nano-gpt.com/api/web` (`outputType: "searchResults"`; reuses `[providers.nano-gpt]`'s key when configured, else `NANOGPT_API_KEY`).
+  - Keys live in the environment, keyring, or `.env` (managed with `vivusctl settings key web [--set|--remove]`), never in `config.toml`. A missing key or `base_url` disables `web_search` with a warning rather than breaking the router.
+- **`web_search(query, max_results?, freshness?)`**: supports `day`/`week`/`month`/`year` freshness filters, strips inline HTML from snippets, caps output to 8000 characters, and wraps results in untrusted-data delimiters (`<<< … >>>`).
+- **`fetch_url(url)`** (`fetch_enabled = true` by default): `http://` and `https://` only, no embedded credentials, up to 5 redirects checked hop-by-hop, DNS/IP SSRF guard rejecting loopback, LAN, CGNAT, link-local and metadata addresses, 512 KiB download cap, rejects binary content types, extracts `<title>` and readable text from HTML (stripping scripts/styles/SVGs and decoding entities), capped at 8000 characters and framed as untrusted data.
+- **Sourced sidebar documents:** the prompt instructs the model to put details in the sidebar via `show` with clickable markdown links (`[Title](url)`) using only retrieved URLs, and to speak a short summary. `Turn` tracks the URLs returned by `web_search` and `fetch_url`; if the model calls `show` without any `http(s)://` links, a `### Sources` section (fetched pages first, up to 5) is appended automatically. `QTextBrowser` opens clicked links in the default browser.

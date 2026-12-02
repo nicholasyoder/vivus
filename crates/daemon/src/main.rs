@@ -13,6 +13,7 @@ mod settings;
 mod shortcuts;
 mod speaker;
 mod voice;
+mod web;
 mod windows;
 
 use std::sync::{Arc, Mutex};

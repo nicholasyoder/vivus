@@ -135,7 +135,10 @@ pub enum Command {
         reply: oneshot::Sender<Result<Vec<vivus_dbus::Choice>, String>>,
     },
     /// `org.vivus.Assistant.AnswerPermission`.
-    AnswerPermission { id: String, allow: bool },
+    AnswerPermission {
+        id: String,
+        allow: bool,
+    },
 }
 
 /// Speech edits often come in pairs (reset the voice, set the model); load once.
@@ -331,15 +334,28 @@ impl Engine {
                 key,
                 reply,
             } => {
+                let web_spec = (provider == "web")
+                    .then(|| vivus_core::keys::web_key_spec(&self.config))
+                    .flatten();
+                let web_configured = self.config.web.provider.clone();
                 let found = self.config.provider(&provider);
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     let r = async {
-                        let p = found.with_context(|| format!("no provider `{provider}`"))?;
                         let key = key.trim();
                         keyring::check_key(key)?;
-                        let to = keyring::store(&provider, &p, Some(key).filter(|k| !k.is_empty()))
-                            .await?;
+                        let opt = Some(key).filter(|k| !k.is_empty());
+                        let to = if provider == "web" {
+                            let (keyring_name, var) =
+                                web_spec.with_context(|| match web_configured {
+                                    Some(p) => format!("web provider `{p}` takes no API key"),
+                                    None => "no [web] provider configured".into(),
+                                })?;
+                            keyring::store_var(&keyring_name, &var, opt).await?
+                        } else {
+                            let p = found.with_context(|| format!("no provider `{provider}`"))?;
+                            keyring::store(&provider, &p, opt).await?
+                        };
                         tracing::info!("API key for {provider}: {}", to.as_str());
                         let _ = tx.send(Command::ApiKeyChanged(provider));
                         anyhow::Ok(())
@@ -353,12 +369,25 @@ impl Engine {
                 choices::forget_models(&self.model_cache, &provider);
             }
             Command::ApiKeyStatus { provider, reply } => {
-                let r = match self.config.provider(&provider) {
-                    Some(p) => Ok(vivus_core::keys::api_key(&provider, &p)
-                        .1
-                        .as_str()
-                        .to_owned()),
-                    None => Err(format!("no provider `{provider}`")),
+                let r = if provider == "web" {
+                    match vivus_core::keys::web_key_spec(&self.config) {
+                        Some(_) => Ok(vivus_core::keys::web_api_key(&self.config)
+                            .1
+                            .as_str()
+                            .to_owned()),
+                        None => match &self.config.web.provider {
+                            Some(p) => Err(format!("web provider `{p}` takes no API key")),
+                            None => Err("no [web] provider configured".into()),
+                        },
+                    }
+                } else {
+                    match self.config.provider(&provider) {
+                        Some(p) => Ok(vivus_core::keys::api_key(&provider, &p)
+                            .1
+                            .as_str()
+                            .to_owned()),
+                        None => Err(format!("no provider `{provider}`")),
+                    }
                 };
                 let _ = reply.send(r);
             }
@@ -840,7 +869,7 @@ impl Engine {
         }
         // Rebuilt from the new config on the next turn.
         if paths.iter().any(|p| {
-            ["roles.", "providers.", "claude_code."]
+            ["roles.", "providers.", "claude_code.", "web."]
                 .iter()
                 .any(|s| p.starts_with(s))
         }) {
@@ -1081,10 +1110,7 @@ impl Engine {
     }
 
     async fn answer_permission(&mut self, id: &str, allow: bool) -> zbus::Result<()> {
-        let matches = self
-            .pending_permission
-            .as_ref()
-            .is_some_and(|p| p.id == id);
+        let matches = self.pending_permission.as_ref().is_some_and(|p| p.id == id);
         if !matches {
             return Ok(());
         }

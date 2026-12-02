@@ -151,7 +151,7 @@
     <!-- Stores a provider's API key in the keyring (Secret Service), or in
          ~/.config/vivus/.env (0600) without one; an empty key removes it.
          Keys are never sent back out. The router and the provider's model list
-         are rebuilt with the new key. -->
+         are rebuilt with the new key. Pass "web" for [web]'s search provider. -->
     <method name="SetApiKey">
       <arg name="provider" type="s" direction="in"/>
       <arg name="key" type="s" direction="in"/>
