@@ -65,7 +65,7 @@ everyday use work comes first, then smarter answers, then polish.
 - [x] Claude Code runs in its own workspace (`CLAUDE.md`, `scripts/`) with `--add-dir $HOME` and `--permission-mode auto`, so Bash and edits aren't all denied (2026-11-25, `180a6ff`) — [inference.md](inference.md#claude-code-workspace)
 - [x] Claude Code permission prompts go to the user: daemon serves a `--permission-prompt-tool`; sidebar and spoken "Claude wants to run X — OK?" for what auto mode won't decide (2026-11-25, `0aa603a`) — [inference.md](inference.md#claude-code-workspace)
 - [x] Context providers: time/date, locale, active window, clipboard (2026-11-28, `5c9df44`) — [architecture.md](architecture.md#daemon-internals)
-- [ ] `web_search` and `fetch_url` with a configurable provider; sourced sidebar documents — [inference.md](inference.md#web-access)
+- [x] `web_search` and `fetch_url` with a configurable provider; sourced sidebar documents (2026-12-02, `2a377b8`) — [inference.md](inference.md#web-access)
 - [ ] Rate limits: retry a 429 that asks for a short wait (Groq's free tier says "try again in 2 s") instead of apologising
 - [ ] Long escalations: `thinking` state after the filler, a spoken progress line for agent runs past ~15 s — [inference.md](inference.md#escalation)
 
@@ -127,6 +127,7 @@ the active window alone. Design and research: [gaze.md](gaze.md).
 
 ## Decided
 
+- Web tools (`web_search` with Brave/Tavily/SearXNG/NanoGPT, plus SSRF-guarded `fetch_url`) go to escalated OpenAI-compatible `answer`/`agent` roles so the router stays fast and lean (falling back to the router only when `answer` is unset); web content is framed as untrusted data, and sidebar documents created after web calls automatically append a `### Sources` section if the model omits links (2026-12-02).
 - Clipboard context is type-only (`empty`, `contains text`, `secret`, or MIME type) from the Wayland offer's announced types — never reads clipboard text proactively, so private text doesn't leak on unrelated requests and no request stalls on a slow owner; full text stays on-demand via `get_clipboard` (2026-11-28).
 - Claude Code runs in auto permission mode in its own workspace; permission flags go on the command line, since Claude Code ignores parts of an untrusted directory's settings (2026-11-25).
 - Conversation memory is a sliding window of recent exchanges (turns, character budget, idle reset), not summarization or retrieval; documents enter the prompt as a list plus the newest one's text (2026-11-25).
